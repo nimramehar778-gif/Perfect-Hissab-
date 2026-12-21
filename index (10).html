@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="ur" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>میرا حساب</title>
+<style>
+:root{--bg:#f3f7f5;--card:#fff;--ink:#132a22;--in:#0b7a4b;--out:#b3261e;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101815;--card:#1a2621;--ink:#e8f1ed;--in:#4cc38a;--out:#ff8a80;color-scheme:dark}}
+body{font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink);max-width:420px;margin:auto;padding:16px}
+input,button{font:inherit;box-sizing:border-box;width:100%;padding:14px;margin:5px 0;border-radius:10px;border:1px solid #8886;background:var(--card);color:var(--ink)}
+.row{display:flex;gap:8px}
+#bal{font-size:40px;font-weight:700;text-align:center}
+.in{color:var(--in)}.out{color:var(--out)}
+li{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--card);padding:8px 12px;margin:6px 0;border-radius:10px}
+ul{padding:0}li button{width:auto;padding:8px}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<p id="msg" class="out"></p>
+
+<div id="login">
+  <h2>میرا حساب</h2>
+  <input id="email" type="email" placeholder="ای میل" dir="ltr">
+  <input id="pass" type="password" placeholder="پاس ورڈ" dir="ltr">
+  <button id="go">لاگ اِن</button>
+</div>
+
+<div id="app" hidden>
+  <div>بیلنس</div>
+  <div id="bal">0</div>
+  <p id="tot"></p>
+  <input id="amt" type="number" inputmode="decimal" placeholder="رقم">
+  <input id="note" placeholder="دو لفظ، مثلاً دوائی">
+  <div class="row">
+    <button id="bin" class="in">+ آمدنی</button>
+    <button id="bout" class="out">− خرچ</button>
+  </div>
+  <ul id="list"></ul>
+  <button id="exit">لاگ آؤٹ</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// صرف یہ دو لائنیں بدلیں
+const URL_ = "https://wnkhgpadwxkzkqcvakof.supabase.co";
+const KEY = "sb_publishable_FKp-GxYNVisGoIWIXQSGeQ_FeonIxb8";
+
+const $ = id => document.getElementById(id);
+let db;
+try { db = supabase.createClient(URL_, KEY); }
+catch (e) { $("msg").textContent = "پہلے URL اور key صحیح ڈالیں"; }
+
+async function load() {
+  const { data: s } = await db.auth.getSession();
+  $("login").hidden = !!s.session;
+  $("app").hidden = !s.session;
+  if (!s.session) return;
+
+  let all = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await db.from("entries").select("*")
+      .order("id", { ascending: false }).range(from, from + 999);
+    if (error) { $("msg").textContent = "ڈیٹا نہیں آیا: " + error.message; return; }
+    all = all.concat(data);
+    if (data.length < 1000) break;
+  }
+
+  let i = 0, o = 0;
+  $("list").innerHTML = "";
+  for (const e of all) {
+    const paisa = Math.round(e.amount * 100);
+    e.kind === "in" ? i += paisa : o += paisa;
+    const li = document.createElement("li");
+    const t = document.createElement("span");
+    t.textContent = (e.note || "") + " (" + new Date(e.created_at).toLocaleDateString("en-GB") + ")";
+    const a = document.createElement("b");
+    a.className = e.kind;
+    a.dir = "ltr";
+    a.textContent = (e.kind === "in" ? "+" : "−") + e.amount;
+    const d = document.createElement("button");
+    d.textContent = "مٹائیں";
+    d.onclick = async () => {
+      if (d.textContent !== "پکا؟") { d.textContent = "پکا؟"; return; }
+      const { error } = await db.from("entries").delete().eq("id", e.id);
+      if (error) $("msg").textContent = "نہیں مٹا: " + error.message; else load();
+    };
+    li.append(t, a, d);
+    $("list").append(li);
+  }
+  $("bal").textContent = (i - o) / 100;
+  $("tot").textContent = "کل آمدنی: " + i / 100 + " | کل خرچ: " + o / 100;
+}
+
+async function add(kind) {
+  const amount = Number($("amt").value);
+  if (!(amount > 0)) { $("msg").textContent = "رقم لکھیں"; return; }
+  $("bin").disabled = $("bout").disabled = true;
+  const { error } = await db.from("entries")
+    .insert({ kind, amount, note: $("note").value.trim() });
+  $("bin").disabled = $("bout").disabled = false;
+  if (error) { $("msg").textContent = "محفوظ نہیں ہوا: " + error.message; return; }
+  $("msg").textContent = "";
+  $("amt").value = $("note").value = "";
+  load();
+}
+
+$("go").onclick = async () => {
+  const say = t => { $("msg").textContent = t; $("go").textContent = "لاگ اِن"; $("go").disabled = false; };
+  $("go").textContent = "انتظار کریں…"; $("go").disabled = true;
+  try {
+    if (!db) return say("سسٹم لوڈ نہیں ہوا، صفحہ دوبارہ کھولیں");
+    const wait = new Promise((_, no) => setTimeout(() => no(new Error("انٹرنیٹ سے جواب نہیں آیا")), 20000));
+    const { error } = await Promise.race([db.auth.signInWithPassword({ email: $("email").value.trim(), password: $("pass").value }), wait]);
+    if (error) return say("لاگ اِن نہیں ہوا: " + error.message);
+    say(""); await load();
+  } catch (e) { say("مسئلہ: " + e.message); }
+};
+$("bin").onclick = () => add("in");
+$("bout").onclick = () => add("out");
+$("exit").onclick = async () => { await db.auth.signOut(); load(); };
+if (db) load();
+</script>
+</body>
+</html>

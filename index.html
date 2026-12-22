@@ -16,11 +16,26 @@ input,button{font:inherit;box-sizing:border-box;width:100%;padding:14px;margin:5
 select{font:inherit;padding:14px;margin:5px 0;border-radius:10px}
 li{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--card);padding:8px 12px;margin:6px 0;border-radius:10px}
 ul{padding:0}li button{width:auto;padding:8px}
-[hidden]{display:none}
+[hidden]{display:none!important}
 </style>
 <style>@media print{input,button,.row,#msg{display:none!important}body,li,#bal{background:#fff!important;color:#000!important}}</style>
 </head>
 <body>
+<style>
+#splash{position:fixed;inset:0;background:#1e2c3a;color:#fff;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;animation:bye .4s 2.5s forwards}
+@keyframes bye{to{opacity:0;visibility:hidden}}
+@media print{#splash{display:none}}
+</style>
+<div id="splash">
+  <svg width="140" height="140" viewBox="0 0 100 100" aria-hidden="true">
+    <rect width="100" height="100" rx="24" fill="#007f80"/>
+    <rect x="24" y="18" width="52" height="64" rx="8" fill="#fff"/>
+    <path d="M34 34h32M34 46h32" stroke="#1e2c3a" stroke-width="5" stroke-linecap="round"/>
+    <path d="M36 64l10 9 19-19" fill="none" stroke="#02b3b3" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <h1 style="margin:0">Perfect Hissab</h1>
+  <p style="margin:0" dir="ltr">M. Nadeem · Developer</p>
+</div>
 <p id="msg" class="out"></p>
 
 <div id="login">
@@ -30,6 +45,7 @@ ul{padding:0}li button{width:auto;padding:8px}
   <button id="go">لاگ اِن</button>
   <button id="new">نیا اکاؤنٹ بنائیں</button>
   <button id="forgot">پاس ورڈ بھول گئے؟</button>
+  <p style="border:2px solid #02b3b3;border-radius:10px;padding:12px;line-height:2">⚠️ اہم: ہر مہینے کے آخر میں اپنے حساب کی PDF بنا کر محفوظ کر لیں۔ خودکار بیک اپ موجود نہیں ہے۔</p>
 </div>
 
 <div id="reset" hidden>
@@ -38,12 +54,18 @@ ul{padding:0}li button{width:auto;padding:8px}
   <button id="savepass">محفوظ کریں</button>
 </div>
 
+<div id="view" hidden style="position:fixed;inset:0;background:#000e;z-index:9;display:flex;align-items:center;justify-content:center;flex-direction:column;padding:12px">
+  <img id="big" alt="تصویر" style="max-width:100%;max-height:85%">
+  <button id="close">بند کریں</button>
+</div>
+
 <div id="app" hidden>
   <div>بیلنس</div>
   <div id="bal">0</div>
   <p id="tot"></p>
   <input id="amt" type="number" inputmode="decimal" placeholder="رقم">
   <input id="note" placeholder="دو لفظ، مثلاً دوائی">
+  <label>تصویر (اگر چاہیں) 📷<input id="pic" type="file" accept="image/*"></label>
   <div class="row">
     <button id="bin" class="in">+ آمدنی</button>
     <button id="bout" class="out">− خرچ</button>
@@ -74,7 +96,7 @@ async function load() {
   $("reset").hidden = !(recovering && s.session);
   $("login").hidden = !!s.session;
   $("app").hidden = !s.session || recovering;
-  rows = []; editId = null; $("list").innerHTML = "";
+  rows = []; editId = null; ready = null; $("share").textContent = "PDF / WhatsApp"; $("list").innerHTML = "";
   $("bal").textContent = "0"; $("tot").textContent = "";
   if (!s.session || recovering) return;
 
@@ -107,9 +129,18 @@ async function load() {
     d.onclick = async () => {
       if (d.textContent !== "پکا؟") { d.textContent = "پکا؟"; return; }
       const { error } = await db.from("entries").delete().eq("id", e.id);
-      if (error) $("msg").textContent = "نہیں مٹا: " + error.message; else load();
+      if (error) { $("msg").textContent = "نہیں مٹا: " + error.message; return; }
+      if (e.image_path) await db.storage.from("receipts").remove([e.image_path]);
+      load();
     };
     li.append(t, a, ed, d);
+    if (e.image_path) {
+      const p = document.createElement("button");
+      p.textContent = "📷";
+      p.setAttribute("aria-label", "تصویر دیکھیں");
+      p.onclick = () => showPic(e.image_path);
+      li.insertBefore(p, ed);
+    }
     $("list").append(li);
   }
   rows = all;
@@ -140,7 +171,7 @@ function edit(li, e) {
 }
 
 // رپورٹ کو تصویر کی طرح بنا کر PDF میں ڈالتے ہیں تاکہ اردو صحیح لکھی جائے
-function makePdf() {
+async function makePdf() {
   const W = 800, H = 1131, PER = 14;
   const pdf = new jspdf.jsPDF({ unit: "px", format: [W, H] });
   const list = rows.slice().reverse();
@@ -171,18 +202,48 @@ function makePdf() {
     if (p) pdf.addPage([W, H]);
     pdf.addImage(c.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, W, H);
   }
-  return pdf;
+  // ہر تصویر الگ صفحے پر، اپنی انٹری کی تفصیل کے ساتھ
+  let missed = 0;
+  for (const e of list.filter(x => x.image_path)) {
+    try {
+      const { data, error } = await db.storage.from("receipts").download(e.image_path);
+      if (error) throw error;
+      const bmp = await createImageBitmap(data);
+      const c = document.createElement("canvas"); c.width = W; c.height = H;
+      const x = c.getContext("2d");
+      x.fillStyle = "#fff"; x.fillRect(0, 0, W, H);
+      x.direction = "rtl"; x.textAlign = "right"; x.fillStyle = "#111"; x.font = "22px sans-serif";
+      x.fillText((e.note || "-") + "  (" + new Date(e.created_at).toLocaleDateString("en-GB") + ")", W - 40, 50, W - 80);
+      x.direction = "ltr"; x.textAlign = "left";
+      x.fillText((e.kind === "in" ? "+" : "-") + e.amount, 40, 90);
+      const k = Math.min((W - 80) / bmp.width, (H - 160) / bmp.height);
+      x.drawImage(bmp, (W - bmp.width * k) / 2, 120, bmp.width * k, bmp.height * k);
+      pdf.addPage([W, H]);
+      pdf.addImage(c.toDataURL("image/jpeg", 0.85), "JPEG", 0, 0, W, H);
+    } catch (err) { missed++; }
+  }
+  return { pdf, missed };
 }
 
+let ready = null;
 async function sharePdf() {
   if (!window.jspdf) { $("msg").textContent = "PDF لوڈ نہیں ہوا، صفحہ دوبارہ کھولیں"; return; }
-  const pdf = makePdf();
-  const file = new File([pdf.output("blob")], "hisab.pdf", { type: "application/pdf" });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return; }
-    catch (e) { if (e.name === "AbortError") return; }
+  const btn = $("share");
+  if (!ready) {
+    btn.disabled = true; btn.textContent = "بن رہی ہے…";
+    const { pdf, missed } = await makePdf();
+    ready = { pdf, file: new File([pdf.output("blob")], "hisab.pdf", { type: "application/pdf" }) };
+    btn.disabled = false;
+    $("msg").textContent = missed ? missed + " تصویر PDF میں شامل نہیں ہو سکی" : "";
   }
-  pdf.save("hisab.pdf");
+  if (navigator.canShare && navigator.canShare({ files: [ready.file] })) {
+    try { await navigator.share({ files: [ready.file] }); }
+    catch (e) {
+      if (e.name === "NotAllowedError") { btn.textContent = "تیار ہے، بھیجنے کے لیے دبائیں"; return; }
+      if (e.name !== "AbortError") ready.pdf.save("hisab.pdf");
+    }
+  } else ready.pdf.save("hisab.pdf");
+  ready = null; btn.textContent = "PDF / WhatsApp";
 }
 
 async function signUp() {
@@ -196,16 +257,44 @@ async function signUp() {
   $("msg").textContent = ""; load();
 }
 
+async function showPic(path) {
+  const { data, error } = await db.storage.from("receipts").createSignedUrl(path, 300);
+  if (error) { $("msg").textContent = "تصویر نہیں کھلی: " + error.message; return; }
+  $("big").src = data.signedUrl; $("view").hidden = false;
+}
+
+// تصویر چھوٹی کر کے اپلوڈ کرتے ہیں تاکہ جگہ کم لگے
+async function upload(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  const blob = await new Promise(ok => c.toBlob(ok, "image/jpeg", 0.75));
+  const { data: s } = await db.auth.getSession();
+  const path = s.session.user.id + "/" + Date.now() + ".jpg";
+  const { error } = await db.storage.from("receipts").upload(path, blob, { contentType: "image/jpeg" });
+  if (error) throw error;
+  return path;
+}
+
 async function add(kind) {
   const amount = Number($("amt").value);
   if (!(amount > 0)) { $("msg").textContent = "رقم لکھیں"; return; }
   $("bin").disabled = $("bout").disabled = true;
-  const { error } = await db.from("entries")
-    .insert({ kind, amount, note: $("note").value.trim() });
+  const row = { kind, amount, note: $("note").value.trim() };
+  const file = $("pic").files[0];
+  if (file) {
+    $("msg").textContent = "تصویر جا رہی ہے، انتظار کریں…";
+    try { row.image_path = await upload(file); }
+    catch (e) { $("msg").textContent = "تصویر نہیں گئی: " + e.message; $("bin").disabled = $("bout").disabled = false; return; }
+  }
+  const { error } = await db.from("entries").insert(row);
+  if (error && row.image_path) await db.storage.from("receipts").remove([row.image_path]);
   $("bin").disabled = $("bout").disabled = false;
   if (error) { $("msg").textContent = "محفوظ نہیں ہوا: " + error.message; return; }
   $("msg").textContent = "";
-  $("amt").value = $("note").value = "";
+  $("amt").value = $("note").value = $("pic").value = "";
   load();
 }
 
@@ -222,6 +311,7 @@ $("go").onclick = async () => {
 };
 $("bin").onclick = () => add("in");
 $("new").onclick = signUp;
+$("close").onclick = () => { $("view").hidden = true; $("big").src = ""; };
 $("forgot").onclick = async () => {
   const email = $("email").value.trim();
   if (!email) { $("msg").textContent = "پہلے اپنی ای میل لکھیں"; return; }

@@ -13,10 +13,12 @@ input,button{font:inherit;box-sizing:border-box;width:100%;padding:14px;margin:5
 .row{display:flex;gap:8px}
 #bal{font-size:40px;font-weight:700;text-align:center}
 .in{color:var(--in)}.out{color:var(--out)}
+select{font:inherit;padding:14px;margin:5px 0;border-radius:10px}
 li{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--card);padding:8px 12px;margin:6px 0;border-radius:10px}
 ul{padding:0}li button{width:auto;padding:8px}
 [hidden]{display:none}
 </style>
+<style>@media print{input,button,.row,#msg{display:none!important}body,li,#bal{background:#fff!important;color:#000!important}}</style>
 </head>
 <body>
 <p id="msg" class="out"></p>
@@ -26,6 +28,14 @@ ul{padding:0}li button{width:auto;padding:8px}
   <input id="email" type="email" placeholder="ای میل" dir="ltr">
   <input id="pass" type="password" placeholder="پاس ورڈ" dir="ltr">
   <button id="go">لاگ اِن</button>
+  <button id="new">نیا اکاؤنٹ بنائیں</button>
+  <button id="forgot">پاس ورڈ بھول گئے؟</button>
+</div>
+
+<div id="reset" hidden>
+  <h2>نیا پاس ورڈ</h2>
+  <input id="newpass" type="password" placeholder="کم از کم 6 حروف" dir="ltr">
+  <button id="savepass">محفوظ کریں</button>
 </div>
 
 <div id="app" hidden>
@@ -38,10 +48,13 @@ ul{padding:0}li button{width:auto;padding:8px}
     <button id="bin" class="in">+ آمدنی</button>
     <button id="bout" class="out">− خرچ</button>
   </div>
+  <div class="row"><button id="share">PDF / WhatsApp</button><button id="print">پرنٹ</button></div>
+  <button id="wa">WhatsApp پر خلاصہ بھیجیں</button>
   <ul id="list"></ul>
   <button id="exit">لاگ آؤٹ</button>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
 // صرف یہ دو لائنیں بدلیں
@@ -53,11 +66,17 @@ let db;
 try { db = supabase.createClient(URL_, KEY, { auth: { lock: async (name, wait, run) => run() } }); }
 catch (e) { $("msg").textContent = "پہلے URL اور key صحیح ڈالیں"; }
 
+let rows = [], editId = null;
+let recovering = location.hash.includes("type=recovery");
+
 async function load() {
   const { data: s } = await db.auth.getSession();
+  $("reset").hidden = !(recovering && s.session);
   $("login").hidden = !!s.session;
-  $("app").hidden = !s.session;
-  if (!s.session) return;
+  $("app").hidden = !s.session || recovering;
+  rows = []; editId = null; $("list").innerHTML = "";
+  $("bal").textContent = "0"; $("tot").textContent = "";
+  if (!s.session || recovering) return;
 
   let all = [];
   for (let from = 0; ; from += 1000) {
@@ -82,16 +101,99 @@ async function load() {
     a.textContent = (e.kind === "in" ? "+" : "−") + e.amount;
     const d = document.createElement("button");
     d.textContent = "مٹائیں";
+    const ed = document.createElement("button");
+    ed.textContent = "تبدیل";
+    ed.onclick = () => edit(li, e);
     d.onclick = async () => {
       if (d.textContent !== "پکا؟") { d.textContent = "پکا؟"; return; }
       const { error } = await db.from("entries").delete().eq("id", e.id);
       if (error) $("msg").textContent = "نہیں مٹا: " + error.message; else load();
     };
-    li.append(t, a, d);
+    li.append(t, a, ed, d);
     $("list").append(li);
   }
+  rows = all;
   $("bal").textContent = (i - o) / 100;
   $("tot").textContent = "کل آمدنی: " + i / 100 + " | کل خرچ: " + o / 100;
+}
+
+function edit(li, e) {
+  if (editId !== null) { load(); return; }
+  editId = e.id;
+  const amt = document.createElement("input"); amt.type = "number"; amt.value = e.amount;
+  const note = document.createElement("input"); note.value = e.note || "";
+  const kind = document.createElement("select");
+  kind.add(new Option("آمدنی", "in")); kind.add(new Option("خرچ", "out")); kind.value = e.kind;
+  const save = document.createElement("button"); save.textContent = "محفوظ کریں";
+  const no = document.createElement("button"); no.textContent = "رہنے دیں";
+  no.onclick = load;
+  save.onclick = async () => {
+    const amount = Number(amt.value);
+    if (!(amount > 0)) { $("msg").textContent = "رقم لکھیں"; return; }
+    const { error } = await db.from("entries")
+      .update({ amount, note: note.value.trim(), kind: kind.value }).eq("id", e.id);
+    if (error) { $("msg").textContent = "تبدیل نہیں ہوا: " + error.message; return; }
+    $("msg").textContent = ""; load();
+  };
+  li.style.flexDirection = "column"; li.style.alignItems = "stretch";
+  li.replaceChildren(amt, note, kind, save, no);
+}
+
+// رپورٹ کو تصویر کی طرح بنا کر PDF میں ڈالتے ہیں تاکہ اردو صحیح لکھی جائے
+function makePdf() {
+  const W = 800, H = 1131, PER = 14;
+  const pdf = new jspdf.jsPDF({ unit: "px", format: [W, H] });
+  const list = rows.slice().reverse();
+  let i = 0, o = 0;
+  list.forEach(e => e.kind === "in" ? i += Math.round(e.amount * 100) : o += Math.round(e.amount * 100));
+  const pages = Math.max(1, Math.ceil(list.length / PER));
+  for (let p = 0; p < pages; p++) {
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const x = c.getContext("2d");
+    x.fillStyle = "#fff"; x.fillRect(0, 0, W, H);
+    x.direction = "rtl"; x.textAlign = "right";
+    const line = (text, y, size, color = "#111") => { x.font = size + "px sans-serif"; x.fillStyle = color; x.fillText(text, W - 40, y, W - 80); };
+    line("میرا حساب", 70, 36, "#007f80");
+    line("تاریخ: " + new Date().toLocaleDateString("en-GB"), 115, 20);
+    line("کل آمدنی: " + i / 100, 165, 24);
+    line("کل خرچ: " + o / 100, 205, 24);
+    line("باقی: " + (i - o) / 100, 250, 30, "#007f80");
+    list.slice(p * PER, (p + 1) * PER).forEach((e, n) => {
+      const y = 310 + n * 56;
+      line((e.note || "-") + "  (" + new Date(e.created_at).toLocaleDateString("en-GB") + ")", y, 19);
+      x.direction = "ltr"; x.textAlign = "left"; x.font = "bold 22px sans-serif";
+      x.fillStyle = e.kind === "in" ? "#0a6b45" : "#b3261e";
+      x.fillText((e.kind === "in" ? "+" : "-") + e.amount, 40, y + 26);
+      x.direction = "rtl"; x.textAlign = "right";
+      x.fillStyle = "#ddd"; x.fillRect(40, y + 36, W - 80, 1);
+    });
+    line("صفحہ " + (p + 1) + " / " + pages, H - 30, 16);
+    if (p) pdf.addPage([W, H]);
+    pdf.addImage(c.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, W, H);
+  }
+  return pdf;
+}
+
+async function sharePdf() {
+  if (!window.jspdf) { $("msg").textContent = "PDF لوڈ نہیں ہوا، صفحہ دوبارہ کھولیں"; return; }
+  const pdf = makePdf();
+  const file = new File([pdf.output("blob")], "hisab.pdf", { type: "application/pdf" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  pdf.save("hisab.pdf");
+}
+
+async function signUp() {
+  const email = $("email").value.trim(), password = $("pass").value;
+  if (!email || password.length < 6) { $("msg").textContent = "ای میل اور کم از کم 6 حروف کا پاس ورڈ لکھیں"; return; }
+  $("new").disabled = true;
+  const { data, error } = await db.auth.signUp({ email, password });
+  $("new").disabled = false;
+  if (error) { $("msg").textContent = "اکاؤنٹ نہیں بنا: " + error.message; return; }
+  if (!data.session) { $("msg").textContent = "Supabase میں Confirm email بند کریں"; return; }
+  $("msg").textContent = ""; load();
 }
 
 async function add(kind) {
@@ -119,6 +221,30 @@ $("go").onclick = async () => {
   } catch (e) { say("مسئلہ: " + e.message); }
 };
 $("bin").onclick = () => add("in");
+$("new").onclick = signUp;
+$("forgot").onclick = async () => {
+  const email = $("email").value.trim();
+  if (!email) { $("msg").textContent = "پہلے اپنی ای میل لکھیں"; return; }
+  const { error } = await db.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+  $("msg").textContent = error ? "ای میل نہیں گئی: " + error.message : "ای میل چیک کریں (Spam بھی) اور لنک دبائیں";
+};
+$("savepass").onclick = async () => {
+  const password = $("newpass").value;
+  if (password.length < 6) { $("msg").textContent = "کم از کم 6 حروف لکھیں"; return; }
+  const { error } = await db.auth.updateUser({ password });
+  if (error) { $("msg").textContent = "نہیں بدلا: " + error.message; return; }
+  recovering = false; $("msg").textContent = "پاس ورڈ بدل گیا"; load();
+};
+$("wa").onclick = () => {
+  const text = "میرا حساب\n" + $("tot").textContent + "\nباقی: " + $("bal").textContent;
+  location.href = "https://wa.me/?text=" + encodeURIComponent(text);
+};
+if (db) db.auth.onAuthStateChange(event => {
+  if (event === "PASSWORD_RECOVERY") { recovering = true; $("reset").hidden = false; $("app").hidden = true; $("login").hidden = true; }
+});
+if (location.hash.includes("error_code")) $("msg").textContent = "یہ لنک پرانا ہو گیا، دوبارہ منگوائیں";
+$("share").onclick = sharePdf;
+$("print").onclick = () => window.print();
 $("bout").onclick = () => add("out");
 $("exit").onclick = async () => { await db.auth.signOut(); load(); };
 if (db) load();

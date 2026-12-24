@@ -13,12 +13,12 @@ input,button{font:inherit;box-sizing:border-box;width:100%;padding:14px;margin:5
 .row{display:flex;gap:8px}
 #bal{font-size:40px;font-weight:700;text-align:center}
 .in{color:var(--in)}.out{color:var(--out)}
-select{font:inherit;padding:14px;margin:5px 0;border-radius:10px}
+select{width:100%;background:var(--card);color:var(--ink);font:inherit;padding:14px;margin:5px 0;border-radius:10px}
 li{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--card);padding:8px 12px;margin:6px 0;border-radius:10px}
 ul{padding:0}li button{width:auto;padding:8px}
 [hidden]{display:none!important}
 </style>
-<style>@media print{input,button,.row,#msg{display:none!important}body,li,#bal{background:#fff!important;color:#000!important}}</style>
+<style>@media print{input,button,select,label,.row,#msg{display:none!important}body,li,#bal{background:#fff!important;color:#000!important}}</style>
 </head>
 <body>
 <style>
@@ -60,7 +60,7 @@ ul{padding:0}li button{width:auto;padding:8px}
 
 <div id="reset" hidden>
   <h2>نیا پاس ورڈ</h2>
-  <input id="newpass" type="password" placeholder="کم از کم 6 حروف" dir="ltr">
+  <input id="newpass" type="password" placeholder="کم از کم 8 حروف" dir="ltr">
   <button id="savepass">محفوظ کریں</button>
 </div>
 
@@ -69,12 +69,20 @@ ul{padding:0}li button{width:auto;padding:8px}
   <button id="close">بند کریں</button>
 </div>
 
+<div id="lock" hidden style="position:fixed;inset:0;background:#1e2c3a;color:#fff;z-index:15;padding:40px 20px">
+  <h2>🔒 PIN</h2>
+  <input id="pinin" type="password" inputmode="numeric" maxlength="6" placeholder="PIN">
+  <button id="unlock">کھولیں</button>
+  <button id="nopin">PIN بھول گیا (لاگ آؤٹ)</button>
+</div>
+
 <div id="app" hidden>
   <div>بیلنس</div>
   <div id="bal">0</div>
   <p id="tot"></p>
   <input id="amt" type="number" inputmode="decimal" placeholder="رقم">
   <input id="note" placeholder="دو لفظ، مثلاً دوائی">
+  <select id="cat"><option>دیگر</option><option>راشن</option><option>دوائی</option><option>کرایہ</option><option>بل</option><option>سفر</option><option>آمدن</option></select>
   <label>تصویر (اگر چاہیں) 📷<input id="pic" type="file" accept="image/*"></label>
   <div class="row">
     <button id="bin" class="in">+ آمدنی</button>
@@ -82,7 +90,13 @@ ul{padding:0}li button{width:auto;padding:8px}
   </div>
   <div class="row"><button id="share">PDF / WhatsApp</button><button id="print">پرنٹ</button></div>
   <button id="wa">WhatsApp پر خلاصہ بھیجیں</button>
+  <label>مہینہ <input id="month" type="month"></label>
+  <input id="find" placeholder="🔍 تلاش کریں">
+  <p id="cats"></p>
+  <button id="trash">مٹائی ہوئی انٹریاں</button>
   <ul id="list"></ul>
+  <input id="newpin" type="password" inputmode="numeric" maxlength="6" placeholder="نیا PIN (4 سے 6 نمبر)">
+  <button id="setpin">PIN لگائیں</button>
   <button id="exit">لاگ آؤٹ</button>
 </div>
 
@@ -101,62 +115,83 @@ catch (e) { $("msg").textContent = "پہلے URL اور key صحیح ڈالیں"
 let rows = [], editId = null;
 let recovering = location.hash.includes("type=recovery");
 
+let all = [], trash = false, unlocked = false, uid = "", opening = 0;
+
 async function load() {
   const { data: s } = await db.auth.getSession();
   $("reset").hidden = !(recovering && s.session);
   $("login").hidden = !!s.session;
   $("app").hidden = !s.session || recovering;
-  rows = []; editId = null; ready = null; $("share").textContent = "PDF / WhatsApp"; $("list").innerHTML = "";
-  $("bal").textContent = "0"; $("tot").textContent = "";
-  if (!s.session || recovering) return;
+  all = []; rows = []; editId = null; ready = null; $("list").innerHTML = "";
+  $("bal").textContent = "0"; $("tot").textContent = ""; $("cats").textContent = "";
+  if (!s.session || recovering) { $("lock").hidden = true; return; }
+  uid = s.session.user.id;
+  $("lock").hidden = unlocked || !getPin();
 
-  let all = [];
+  let got = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await db.from("entries").select("*")
       .order("id", { ascending: false }).range(from, from + 999);
     if (error) { $("msg").textContent = "ڈیٹا نہیں آیا: " + error.message; return; }
-    all = all.concat(data);
+    got = got.concat(data);
     if (data.length < 1000) break;
   }
+  all = got;
+  render();
+}
 
-  let i = 0, o = 0;
+const paisa = list => list.reduce((t, e) => t + (e.kind === "in" ? 1 : -1) * Math.round(e.amount * 100), 0);
+const monthOf = e => { const d = new Date(e.created_at); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); };
+
+function render() {
+  const live = all.filter(e => !e.deleted_at);
+  const m = $("month").value, q = $("find").value.trim().toLowerCase();
+  rows = live.filter(e => !m || monthOf(e) === m);
+  opening = m ? paisa(live.filter(e => monthOf(e) < m)) : 0;
+  ready = null; editId = null; $("share").textContent = "PDF / WhatsApp";
+
+  const sum = k => rows.filter(e => e.kind === k).reduce((t, e) => t + Math.round(e.amount * 100), 0) / 100;
+  $("bal").textContent = paisa(live) / 100;
+  $("tot").textContent = "کل آمدنی: " + sum("in") + " | کل خرچ: " + sum("out");
+  const by = {};
+  rows.filter(e => e.kind === "out").forEach(e => { const c = e.category || "دیگر"; by[c] = (by[c] || 0) + Math.round(e.amount * 100); });
+  $("cats").textContent = Object.entries(by).sort((x, y) => y[1] - x[1]).map(([c, v]) => c + ": " + v / 100).join(" | ");
+
+  const shown = (trash ? all.filter(e => e.deleted_at) : rows)
+    .filter(e => ((e.note || "") + " " + (e.category || "") + " " + e.amount).toLowerCase().includes(q));
   $("list").innerHTML = "";
-  for (const e of all) {
-    const paisa = Math.round(e.amount * 100);
-    e.kind === "in" ? i += paisa : o += paisa;
+  for (const e of shown) {
     const li = document.createElement("li");
     const t = document.createElement("span");
-    t.textContent = (e.note || "") + " (" + new Date(e.created_at).toLocaleDateString("en-GB") + ")";
+    t.textContent = (e.category ? e.category + " · " : "") + (e.note || "") + " (" + new Date(e.created_at).toLocaleDateString("en-GB") + ")";
     const a = document.createElement("b");
-    a.className = e.kind;
-    a.dir = "ltr";
+    a.className = e.kind; a.dir = "ltr";
     a.textContent = (e.kind === "in" ? "+" : "−") + e.amount;
-    const d = document.createElement("button");
-    d.textContent = "مٹائیں";
-    const ed = document.createElement("button");
-    ed.textContent = "تبدیل";
-    ed.onclick = () => edit(li, e);
-    d.onclick = async () => {
-      if (d.textContent !== "پکا؟") { d.textContent = "پکا؟"; return; }
-      const { error } = await db.from("entries").delete().eq("id", e.id);
-      if (error) { $("msg").textContent = "نہیں مٹا: " + error.message; return; }
-      if (e.image_path) await db.storage.from("receipts").remove([e.image_path]);
-      load();
-    };
-    li.append(t, a, ed, d);
-    if (e.image_path) {
-      const p = document.createElement("button");
-      p.textContent = "📷";
-      p.setAttribute("aria-label", "تصویر دیکھیں");
-      p.onclick = () => showPic(e.image_path);
-      li.insertBefore(p, ed);
+    li.append(t, a);
+    const button = (text, fn) => { const x = document.createElement("button"); x.textContent = text; x.onclick = () => fn(x); li.append(x); };
+    if (e.image_path) button("📷", () => showPic(e.image_path));
+    if (trash) button("واپس لائیں", () => mark(e.id, null));
+    else {
+      button("تبدیل", () => edit(li, e));
+      button("مٹائیں", x => { if (x.textContent !== "پکا؟") x.textContent = "پکا؟"; else mark(e.id, new Date().toISOString()); });
     }
     $("list").append(li);
   }
-  rows = all;
-  $("bal").textContent = (i - o) / 100;
-  $("tot").textContent = "کل آمدنی: " + i / 100 + " | کل خرچ: " + o / 100;
 }
+
+async function mark(id, when) {
+  const { error } = await db.from("entries").update({ deleted_at: when }).eq("id", id);
+  if (error) { $("msg").textContent = "نہیں ہوا: " + error.message; return; }
+  $("msg").textContent = ""; load();
+}
+
+// PIN صرف اسی فون پر اسکرین بند رکھتا ہے
+const getPin = () => { try { return localStorage.getItem("pin-" + uid); } catch (e) { return null; } };
+async function hash(pin) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(uid + pin));
+  return Array.from(new Uint8Array(h), x => x.toString(16).padStart(2, "0")).join("");
+}
+const weak = p => p.length < 8 || !/\d/.test(p) || !/\D/.test(p);
 
 function edit(li, e) {
   if (editId !== null) { load(); return; }
@@ -165,6 +200,7 @@ function edit(li, e) {
   const note = document.createElement("input"); note.value = e.note || "";
   const kind = document.createElement("select");
   kind.add(new Option("آمدنی", "in")); kind.add(new Option("خرچ", "out")); kind.value = e.kind;
+  const cat = $("cat").cloneNode(true); cat.removeAttribute("id"); cat.value = e.category || "دیگر";
   const save = document.createElement("button"); save.textContent = "محفوظ کریں";
   const no = document.createElement("button"); no.textContent = "رہنے دیں";
   no.onclick = load;
@@ -172,12 +208,12 @@ function edit(li, e) {
     const amount = Number(amt.value);
     if (!(amount > 0)) { $("msg").textContent = "رقم لکھیں"; return; }
     const { error } = await db.from("entries")
-      .update({ amount, note: note.value.trim(), kind: kind.value }).eq("id", e.id);
+      .update({ amount, note: note.value.trim(), kind: kind.value, category: cat.value }).eq("id", e.id);
     if (error) { $("msg").textContent = "تبدیل نہیں ہوا: " + error.message; return; }
     $("msg").textContent = ""; load();
   };
   li.style.flexDirection = "column"; li.style.alignItems = "stretch";
-  li.replaceChildren(amt, note, kind, save, no);
+  li.replaceChildren(amt, note, cat, kind, save, no);
 }
 
 // رپورٹ کو تصویر کی طرح بنا کر PDF میں ڈالتے ہیں تاکہ اردو صحیح لکھی جائے
@@ -195,10 +231,10 @@ async function makePdf() {
     x.direction = "rtl"; x.textAlign = "right";
     const line = (text, y, size, color = "#111") => { x.font = size + "px sans-serif"; x.fillStyle = color; x.fillText(text, W - 40, y, W - 80); };
     line("میرا حساب", 70, 36, "#007f80");
-    line("تاریخ: " + new Date().toLocaleDateString("en-GB"), 115, 20);
+    line("تاریخ: " + new Date().toLocaleDateString("en-GB") + ($("month").value ? "  |  مہینہ: " + $("month").value : "") + "  |  پچھلا بیلنس: " + opening / 100, 115, 20);
     line("کل آمدنی: " + i / 100, 165, 24);
     line("کل خرچ: " + o / 100, 205, 24);
-    line("باقی: " + (i - o) / 100, 250, 30, "#007f80");
+    line("باقی: " + (opening + i - o) / 100, 250, 30, "#007f80");
     list.slice(p * PER, (p + 1) * PER).forEach((e, n) => {
       const y = 310 + n * 56;
       line((e.note || "-") + "  (" + new Date(e.created_at).toLocaleDateString("en-GB") + ")", y, 19);
@@ -258,7 +294,7 @@ async function sharePdf() {
 
 async function signUp() {
   const email = $("email").value.trim(), password = $("pass").value;
-  if (!email || password.length < 6) { $("msg").textContent = "ای میل اور کم از کم 6 حروف کا پاس ورڈ لکھیں"; return; }
+  if (!email || weak(password)) { $("msg").textContent = "ای میل، اور کم از کم 8 حروف کا پاس ورڈ (حرف اور نمبر دونوں)"; return; }
   $("new").disabled = true;
   const { data, error } = await db.auth.signUp({ email, password });
   $("new").disabled = false;
@@ -292,7 +328,7 @@ async function add(kind) {
   const amount = Number($("amt").value);
   if (!(amount > 0)) { $("msg").textContent = "رقم لکھیں"; return; }
   $("bin").disabled = $("bout").disabled = true;
-  const row = { kind, amount, note: $("note").value.trim() };
+  const row = { kind, amount, note: $("note").value.trim(), category: $("cat").value };
   const file = $("pic").files[0];
   if (file) {
     $("msg").textContent = "تصویر جا رہی ہے، انتظار کریں…";
@@ -321,6 +357,31 @@ $("go").onclick = async () => {
 };
 $("bin").onclick = () => add("in");
 $("new").onclick = signUp;
+$("month").onchange = render;
+$("find").oninput = render;
+$("trash").onclick = () => { trash = !trash; $("trash").textContent = trash ? "← واپس حساب پر" : "مٹائی ہوئی انٹریاں"; render(); };
+$("setpin").onclick = async () => {
+  const p = $("newpin").value;
+  if (!/^\d{4,6}$/.test(p)) { $("msg").textContent = "PIN میں 4 سے 6 نمبر لکھیں"; return; }
+  try { localStorage.setItem("pin-" + uid, await hash(p)); unlocked = true; $("msg").textContent = "PIN لگ گیا"; }
+  catch (e) { $("msg").textContent = "PIN نہیں لگا"; }
+  $("newpin").value = "";
+};
+$("unlock").onclick = async () => {
+  if (await hash($("pinin").value) === getPin()) { unlocked = true; $("lock").hidden = true; $("pinin").placeholder = "PIN"; }
+  else $("pinin").placeholder = "غلط PIN";
+  $("pinin").value = "";
+};
+$("nopin").onclick = async () => {
+  await db.auth.signOut();
+  try { localStorage.removeItem("pin-" + uid); } catch (e) {}
+  load();
+};
+let away = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) away = Date.now();
+  else if (away && Date.now() - away > 60000 && getPin() && !$("app").hidden) { unlocked = false; $("lock").hidden = false; }
+});
 $("close").onclick = () => { $("view").hidden = true; $("big").src = ""; };
 $("forgot").onclick = async () => {
   const email = $("email").value.trim();
@@ -330,7 +391,7 @@ $("forgot").onclick = async () => {
 };
 $("savepass").onclick = async () => {
   const password = $("newpass").value;
-  if (password.length < 6) { $("msg").textContent = "کم از کم 6 حروف لکھیں"; return; }
+  if (weak(password)) { $("msg").textContent = "کم از کم 8 حروف، حرف اور نمبر دونوں"; return; }
   const { error } = await db.auth.updateUser({ password });
   if (error) { $("msg").textContent = "نہیں بدلا: " + error.message; return; }
   recovering = false; $("msg").textContent = "پاس ورڈ بدل گیا"; load();

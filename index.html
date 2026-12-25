@@ -36,6 +36,7 @@ ul{padding:0}li button{width:auto;padding:8px}
   <h1 style="margin:0">Perfect Hissab</h1>
   <p style="margin:0" dir="ltr">M. Nadeem · Developer</p>
 </div>
+<button id="lang" translate="no">English / اردو</button>
 <p id="msg" class="out"></p>
 
 <div id="login">
@@ -82,7 +83,7 @@ ul{padding:0}li button{width:auto;padding:8px}
   <p id="tot"></p>
   <input id="amt" type="number" inputmode="decimal" placeholder="رقم">
   <input id="note" placeholder="دو لفظ، مثلاً دوائی">
-  <select id="cat"><option>دیگر</option><option>راشن</option><option>دوائی</option><option>کرایہ</option><option>بل</option><option>سفر</option><option>آمدن</option></select>
+  <select id="cat"><option value="دیگر">دیگر</option><option value="راشن">راشن</option><option value="دوائی">دوائی</option><option value="کرایہ">کرایہ</option><option value="بل">بل</option><option value="سفر">سفر</option><option value="آمدن">آمدن</option></select>
   <label>تصویر (اگر چاہیں) 📷<input id="pic" type="file" accept="image/*"></label>
   <div class="row">
     <button id="bin" class="in">+ آمدنی</button>
@@ -163,7 +164,8 @@ function render() {
   for (const e of shown) {
     const li = document.createElement("li");
     const t = document.createElement("span");
-    t.textContent = (e.category ? e.category + " · " : "") + (e.note || "") + " (" + new Date(e.created_at).toLocaleDateString("en-GB") + ")";
+    const what = document.createElement("span"); what.className = "note"; what.textContent = e.note || "";
+    t.append(e.category ? e.category + " · " : "", what, " (" + new Date(e.created_at).toLocaleDateString("en-GB") + ")");
     const a = document.createElement("b");
     a.className = e.kind; a.dir = "ltr";
     a.textContent = (e.kind === "in" ? "+" : "−") + e.amount;
@@ -173,7 +175,7 @@ function render() {
     if (trash) button("واپس لائیں", () => mark(e.id, null));
     else {
       button("تبدیل", () => edit(li, e));
-      button("مٹائیں", x => { if (x.textContent !== "پکا؟") x.textContent = "پکا؟"; else mark(e.id, new Date().toISOString()); });
+      button("مٹائیں", x => { if (!x.dataset.sure) { x.dataset.sure = 1; x.textContent = "پکا؟"; } else mark(e.id, new Date().toISOString()); });
     }
     $("list").append(li);
   }
@@ -415,6 +417,28 @@ const setDir = () => {
 };
 new MutationObserver(setDir).observe(document.body, { subtree: true, childList: true, characterData: true });
 setDir();
+let lang = "ur";
+try { lang = localStorage.getItem("lang") || "ur"; } catch (e) {}
+$("lang").onclick = () => { try { localStorage.setItem("lang", lang === "ur" ? "en" : "ur"); } catch (e) {} location.reload(); };
+if (lang === "en") {
+  const words = Object.entries({"میرا حساب": "My Account", "ای میل": "Email", "پاس ورڈ بھول گئے؟": "Forgot password?", "پاس ورڈ": "Password", "لاگ اِن": "Log in", "نیا اکاؤنٹ بنائیں": "Create new account", "⚠️ اہم: ہر مہینے کے آخر میں اپنے حساب کی PDF بنا کر محفوظ کر لیں۔ خودکار بیک اپ موجود نہیں ہے۔": "⚠️ Important: Save a PDF of your account at the end of each month. There is no automatic backup.", "نیا": "New", "کم از کم 8 حروف": "At least 8 characters", "محفوظ کریں": "Save", "بیلنس": "Balance", "رقم": "Amount", "دو لفظ، مثلاً دوائی": "Short note, e.g. medicine", "تصویر (اگر چاہیں)": "Picture (optional)", "دیگر": "Other", "راشن": "Groceries", "دوائی": "Medicine", "کرایہ": "Rent", "بل": "Bills", "سفر": "Travel", "آمدن": "Income", "+ آمدنی": "+ Income", "− خرچ": "− Expense", "آمدنی": "Income", "خرچ": "Expense", "کل آمدنی": "Total income", "کل خرچ": "Total expense", "پرنٹ": "Print", "پر خلاصہ بھیجیں": "- send summary", "مہینہ": "Month", "تلاش کریں": "Search", "← واپس حساب پر": "← Back to account", "مٹائی ہوئی انٹریاں": "Deleted entries", "واپس لائیں": "Restore", "تبدیل": "Edit", "مٹائیں": "Delete", "پکا؟": "Sure?", "رہنے دیں": "Cancel", "بند کریں": "Close", "لاگ آؤٹ": "Log out", "PIN لگائیں": "Set PIN", "نیا PIN (4 سے 6 نمبر)": "New PIN (4 to 6 digits)", "PIN بھول گیا (لاگ آؤٹ)": "Forgot PIN (log out)", "کھولیں": "Unlock", "PIN لگ گیا": "PIN set", "غلط PIN": "Wrong PIN", "PIN نہیں لگا": "PIN not set", "PIN میں 4 سے 6 نمبر لکھیں": "Enter 4 to 6 digits", "رقم لکھیں": "Enter an amount", "بن رہی ہے…": "Preparing…", "تیار ہے، بھیجنے کے لیے دبائیں": "Ready, tap to send", "لاگ اِن نہیں ہوا": "Login failed", "محفوظ نہیں ہوا": "Not saved", "انتظار کریں…": "Please wait…", "ای میل، اور کم از کم 8 حروف کا پاس ورڈ (حرف اور نمبر دونوں)": "Enter email and a password of 8+ characters with letters and numbers"}).sort((a, b) => b[0].length - a[0].length);
+  const tr = text => {
+    const hit = words.find(w => w[0] === text.trim());
+    if (hit) return text.replace(hit[0], hit[1]);
+    // جملے کے اندر صرف لیبل بدلیں
+    return text.replace(/کل آمدنی|کل خرچ|لاگ اِن نہیں ہوا|محفوظ نہیں ہوا|تصویر \(اگر چاہیں\)|پر خلاصہ بھیجیں|تلاش کریں|دیگر|راشن|دوائی|کرایہ|بل(?= ·|:)|سفر|آمدن(?= ·|:)/g, m => words.find(w => w[0] === m)[1]);
+  };
+  const walk = () => {
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n; (n = w.nextNode());) {
+      if (n.parentElement.closest(".note,script,style,[translate=no]")) continue;
+      const v = tr(n.data); if (v !== n.data) n.data = v;
+    }
+    document.querySelectorAll("[placeholder]").forEach(el => { const v = tr(el.placeholder); if (v !== el.placeholder) el.placeholder = v; });
+  };
+  new MutationObserver(walk).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["placeholder"] });
+  walk();
+}
 if (db) load();
 </script>
   <style>
